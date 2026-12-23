@@ -113,6 +113,11 @@ PINAL_WORKER_CONNECT_TIMEOUT = get_env_float("PINAL_WORKER_CONNECT_TIMEOUT", 5.0
 # ==================== Frontend Pool Access ====================
 PINAL_FRONTEND_REQUEST_TIMEOUT = get_env_float("PINAL_FRONTEND_REQUEST_TIMEOUT", 1800.0)
 PINAL_FRONTEND_CONCURRENCY = get_env_int("PINAL_FRONTEND_CONCURRENCY", 32)
+# Concurrent requests forwarded to the manager. Keep equal to the number of
+# GPU workers so the frontend queue distinguishes queued from running.
+PINAL_FRONTEND_DISPATCH_CONCURRENCY = get_env_int(
+    "PINAL_FRONTEND_DISPATCH_CONCURRENCY", 8
+)
 
 # ==================== Public UI Defaults ====================
 CONTACT_EMAILS = get_env(

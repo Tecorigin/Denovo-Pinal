@@ -88,6 +88,24 @@ workers atomically. Workers only need to reach the manager over HTTP, so moving 
 worker to another container/host later only requires setting
 `PINAL_WORKER_ADVERTISE_HOST` and `PINAL_WORKER_MANAGER_URL`.
 
+#### Pinal frontend task queue
+
+The Pinal Gradio page includes a task queue dashboard:
+
+- Every submission is one named task; the repeat slider runs the same description
+  as multiple concurrent batches (e.g. task `Actin` repeated 3 times = 3 queue
+  entries under one task name).
+- Multiple tasks can be submitted back-to-back; the frontend dispatches at most
+  `PINAL_FRONTEND_DISPATCH_CONCURRENCY` requests at a time (default 8, keep equal
+  to the number of GPU workers) and shows each entry as 排队中 / 运行中 / 已完成 / 失败,
+  including queue position, worker id, elapsed seconds, and sequence count.
+- Results are grouped by task name, and all results can be downloaded as TSV.
+- `清除选中任务` removes one task (and any not-yet-started jobs); `清除全部` clears the
+  whole board. Removing a task that is already running only hides it from the panel;
+  its in-flight worker request still finishes into the manager cache.
+- `PINAL_FRONTEND_CONCURRENCY` is the Gradio event concurrency limit; the queue
+  scheduler pool is controlled by `PINAL_FRONTEND_DISPATCH_CONCURRENCY`.
+
 ### SaProt-T / SaProt-O App
 
 ```bash
