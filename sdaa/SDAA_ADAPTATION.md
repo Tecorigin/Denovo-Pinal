@@ -437,3 +437,65 @@ FastAPI manager (7861, 统一 /design 与 /SequenceDesign)
   decode 自动回退 eager（正确但较慢），可在 `T2S_GRAPH_DECODE_B` 中增加对应桶。
 - SaProt-T/O 独立前端可复用同一 manager，权重在同目录 `SaProt-T` / `SaProt-O`，
   但开启需占用逻辑设备；当前 8 张卡已全部分配给 Pinal worker，未并行启动。
+
+### 11.4 启动步骤（后端 + 前端）
+
+以下均在**容器内、仓库根目录**执行（本机即
+`docker exec -it Denovo-Pinal bash` 后 `cd /data01/sunhn/Denovo-Pinal`）：
+
+```bash
+cd /data01/sunhn/Denovo-Pinal
+
+# 0. 首次准备：生成 app/.env（已在仓库内的机器可跳过）
+cp app/.env.example app/.env
+# app/.env 至少确认以下项（当前 10.71.12.64 机器已配置好）：
+#   PINAL_MODEL_ROOT=/data01/sunhn/Pinal-checkpoint-modelscope
+#   T2struct_NAME=T2struct-15.5B
+#   PINAL_DEVICE=sdaa
+#   PINAL_T2STRUCT_PIPELINE=auto
+#   T2S_GEMM=padd
+#   T2S_PATCHES=1
+#   T2S_AUDIT=1
+#   T2S_AUDIT_PERIOD=16
+#   PROTREK_MODE=off
+#   PINAL_FRONTEND_HOST=0.0.0.0
+#   PINAL_FRONTEND_PORT=7860
+#   PINAL_WORKER_COUNT=8
+#   PINAL_DEVICES_PER_WORKER=4
+#   PYTHON_BIN=/home/py312/bin/python
+
+# 1. 启动后端：manager (7861) + 8 个 Pinal GPU worker (7862..7869)
+#    脚本会自动 source /opt/tecoai/setvars.sh，并等待 8 个 worker 全部 healthy
+bash app/scripts/launch_pinal_workers.sh
+
+# 2. 确认后端状态（8 个 design worker, healthy=true, state=idle）
+curl -s http://127.0.0.1:7861/workers
+
+# 3. 启动前端：Gradio（读取 app/.env，监听 0.0.0.0:7860）
+bash app/scripts/launch_pinal_frontend.sh
+
+# 4. 浏览器访问
+#    http://<本机IP>:7860 （本机/隧道：http://127.0.0.1:7860）
+#    从外部 SSH 转发可用：ssh -L 7860:127.0.0.1:7860 sunhn@10.71.12.64
+
+# 5. 停止后端 worker 池（manager/frontend 可按 pid 或 pkill 停止）
+bash app/scripts/stop_pinal_workers.sh
+```
+
+说明：
+
+- `launch_pinal_workers.sh` 先启动 manager（若 7861 未监听）再依次启动 8 个
+  worker，每个 worker 通过 `SDAA_VISIBLE_DEVICES` 分配 4 个逻辑设备（= 1 张卡），
+  端口从 `PINAL_WORKER_START_PORT` 依次递增；单个 worker 加载模型约 23s，
+  脚本默认等待超时 300s。
+- `launch_pinal_frontend.sh` 复用同一个 manager（已监听则不会重复启动），
+  `PINAL_FRONTEND_HOST=0.0.0.0` 才能从本机外访问；若 `.env` 里写了
+  `SSH_HOST`，脚本还会自动建反向隧道。
+- 日志：`app/logs/pinal_worker_0..7.log`、`app/logs/pinal_frontend.log`、
+  `app/logs/server_manager_7861.log`；端口占用/启动失败优先看这几处。
+- 只启动单个 worker 调试可用 `bash app/scripts/launch_pinal_worker.sh`；
+  SaProt 独立页面需另起 `launch_saprot_worker.sh` + `launch_saprot_frontend.sh`
+  （默认前端端口 7720，当前未启动，占用逻辑设备前需先腾卡）。
+- 前端队列相关并发由 `PINAL_FRONTEND_CONCURRENCY`（Gradio 事件并发）和
+  `PINAL_FRONTEND_DISPATCH_CONCURRENCY`（同时派发数，建议 = worker 数 8）
+  控制。
