@@ -4,6 +4,7 @@ Adds a task queue dashboard on top of the original single-request UI:
 - each submission is one named task (optionally repeated several times)
 - several tasks can be queued / run concurrently up to PINAL_FRONTEND_CONCURRENCY
 - queued tasks show their queue position; running tasks show worker/time
+- finished tasks show the sampled sequence lengths, e.g. [327, 315, 254]
 - results are grouped by task name; tasks can be cleared one-by-one or all
 """
 
@@ -104,9 +105,192 @@ QUEUE_HEADERS = [
     "Worker",
     "耗时(s)",
     "序列数",
+    "序列长度",
     "错误",
 ]
 QUEUE_DATATYPE = ["str"] * len(QUEUE_HEADERS)
+
+CUSTOM_CSS = """
+:root {
+    --pinal-ink: #0d2b33;
+    --pinal-muted: #5a7380;
+    --pinal-accent: #0e7c86;
+    --pinal-accent-2: #17a6a0;
+    --pinal-line: #dfeaf0;
+}
+body, .gradio-container {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif !important;
+}
+.gradio-container {
+    max-width: 1360px !important;
+    margin: 0 auto !important;
+    padding: 18px 24px 56px !important;
+    background: transparent !important;
+}
+footer { display: none !important; }
+
+/* Header banner */
+#app-header {
+    position: relative;
+    overflow: hidden;
+    padding: 26px 30px 24px;
+    margin-bottom: 16px;
+    border-radius: 20px;
+    color: #f1fbfc;
+    background:
+        radial-gradient(circle at 88% 12%, rgba(120, 236, 224, 0.35), transparent 42%),
+        radial-gradient(circle at 6% 100%, rgba(102, 178, 255, 0.28), transparent 46%),
+        linear-gradient(135deg, #073b45 0%, #0c5964 55%, #12807f 100%);
+    box-shadow: 0 14px 34px rgba(7, 59, 69, 0.22);
+}
+#app-header .eyebrow {
+    font-size: 12px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    opacity: 0.78;
+    margin-bottom: 8px;
+}
+#app-header h1 {
+    font-size: 30px;
+    line-height: 1.22;
+    margin: 0 0 8px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+#app-header p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.6;
+    opacity: 0.9;
+    max-width: 900px;
+}
+#app-header .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+}
+#app-header .chip {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #eafcfd;
+}
+
+/* Cards / general blocks */
+.gradio-container .block {
+    border-radius: 14px !important;
+    border: 1px solid var(--pinal-line) !important;
+    box-shadow: 0 2px 10px rgba(13, 43, 51, 0.05) !important;
+    background: #ffffff !important;
+}
+.gradio-container .panel {
+    border-radius: 14px !important;
+    border: 1px solid var(--pinal-line) !important;
+    background: #ffffff !important;
+    box-shadow: 0 2px 10px rgba(13, 43, 51, 0.05) !important;
+}
+.gradio-container .form {
+    background: #ffffff !important;
+    border-radius: 14px !important;
+    border: 1px solid var(--pinal-line) !important;
+}
+
+/* Stats cards */
+#stats-html { width: 100%; }
+#stats-html .pinal-stats {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(120px, 1fr));
+    gap: 10px;
+    margin-bottom: 2px;
+}
+#stats-html .stat-card {
+    border-radius: 14px;
+    padding: 12px 14px;
+    background: #ffffff;
+    border: 1px solid var(--pinal-line);
+    box-shadow: 0 2px 10px rgba(13, 43, 51, 0.05);
+    min-height: 74px;
+}
+#stats-html .stat-value {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: var(--pinal-ink);
+}
+#stats-html .stat-label {
+    margin-top: 5px;
+    font-size: 12px;
+    color: var(--pinal-muted);
+}
+#stats-html .stat-card.queued .stat-value { color: #b7791f; }
+#stats-html .stat-card.running .stat-value { color: #0e7c86; }
+#stats-html .stat-card.done .stat-value { color: #1f8a4c; }
+#stats-html .stat-card.failed .stat-value { color: #c53030; }
+#stats-html .stat-card.pool .stat-value { font-size: 17px; line-height: 1.35; }
+#stats-html .pool-line { font-size: 12px; color: var(--pinal-muted); margin-top: 4px; }
+#stats-html .stat-note {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--pinal-muted);
+}
+
+/* Buttons */
+#submit-btn {
+    background: linear-gradient(135deg, var(--pinal-accent), var(--pinal-accent-2)) !important;
+    color: #ffffff !important;
+    border: none !important;
+    font-weight: 650 !important;
+    letter-spacing: 0.01em;
+    box-shadow: 0 8px 20px rgba(14, 124, 134, 0.28) !important;
+    min-height: 44px;
+}
+#submit-btn:hover { filter: brightness(1.06); }
+#clear-one-btn, #clear-all-btn {
+    border-radius: 10px !important;
+    font-weight: 600 !important;
+}
+#clear-all-btn { background: #fff5f5 !important; border-color: #f3c6c6 !important; color: #b23b3b !important; }
+
+/* Queue table */
+#queue-table { overflow: hidden; }
+#queue-table table { font-size: 13px !important; }
+#queue-table th {
+    background: #f2f9fa !important;
+    color: #12414a !important;
+    font-weight: 650 !important;
+    white-space: nowrap;
+}
+#queue-table td { vertical-align: top !important; }
+
+/* Results markdown */
+#results-md { padding: 6px 4px 12px; }
+#results-md h3 {
+    margin-top: 18px;
+    padding: 8px 12px;
+    border-left: 4px solid var(--pinal-accent);
+    background: linear-gradient(90deg, #eefafa, transparent);
+    border-radius: 6px;
+    color: var(--pinal-ink);
+}
+#results-md h4 {
+    margin: 12px 0 6px;
+    font-size: 15px;
+    color: #15525c;
+}
+#results-md table { font-size: 12px !important; width: 100%; }
+#results-md td { word-break: break-all; }
+#results-md code { word-break: break-all; }
+
+@media (max-width: 900px) {
+    #stats-html .pinal-stats { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+    #app-header h1 { font-size: 23px; }
+}
+"""
 
 
 def _max_concurrent() -> int:
@@ -129,6 +313,13 @@ def _elapsed(job: Dict[str, Any]) -> str:
         return ""
     end = job.get("finished") or time.time()
     return f"{max(0.0, end - started):.1f}"
+
+
+def _lengths_text(job: Dict[str, Any]) -> str:
+    lengths = job.get("seq_lengths")
+    if not lengths:
+        return ""
+    return "[" + ", ".join(str(int(x)) for x in lengths) + "]"
 
 
 def _worker_loop() -> None:
@@ -196,6 +387,7 @@ def _execute_job(job_id: str, user_input: str, designed_num: int) -> None:
             protrek_val = item.get("protrek_score")
             rows.append(
                 {
+                    "Length": len(sequence),
                     "Log(p) Per Token": round(float(logp_per_token), 4),
                     "Protrek Score": "N/A" if protrek_val is None else protrek_val,
                     "Protein Sequence": sequence,
@@ -212,6 +404,7 @@ def _execute_job(job_id: str, user_input: str, designed_num: int) -> None:
                 job["worker"] = data.get("worker")
                 job["rows"] = rows
                 job["seq_count"] = len(rows)
+                job["seq_lengths"] = [row["Length"] for row in rows]
                 job["finished"] = time.time()
                 job["error"] = None
                 _REVISION += 1
@@ -278,6 +471,7 @@ def submit_task(
                 "error": None,
                 "rows": None,
                 "seq_count": 0,
+                "seq_lengths": None,
             }
             job_ids.append(job_id)
             _WAITING.append(job_id)
@@ -364,6 +558,7 @@ def _snapshot():
                         job.get("worker") or "",
                         _elapsed(job),
                         str(job.get("seq_count") or ""),
+                        _lengths_text(job),
                         (job.get("error") or "")[:200],
                     ]
                 )
@@ -382,29 +577,56 @@ def _snapshot():
     return queue_rows, status_counts, task_choices, tasks
 
 
-def _stats_markdown(status_counts: Dict[str, int]) -> str:
-    lines = [
-        f"**前端队列**：排队 **{status_counts['queued']}** · "
-        f"运行 **{status_counts['running']}** · "
-        f"已完成 **{status_counts['done']}** · "
-        f"失败 **{status_counts['failed']}** "
-        f"（并发上限 {_max_concurrent()}）"
-    ]
+def _stats_html(status_counts: Dict[str, int]) -> str:
+    worker_line = "manager 状态暂不可用"
+    pool_value = "—"
     try:
         response = requests.get(
             f"{config.PINAL_MANAGER_URL}/workers", timeout=1.0
         )
         response.raise_for_status()
         counts = response.json().get("counts", {})
-        lines.append(
-            f"**Worker 池**：总数 {counts.get('total', '?')} · "
-            f"健康 {counts.get('healthy', '?')} · "
-            f"空闲 {counts.get('idle', '?')} · "
-            f"忙碌 {counts.get('busy', '?')}"
+        total = counts.get("total", "?")
+        healthy = counts.get("healthy", "?")
+        idle = counts.get("idle", "?")
+        busy = counts.get("busy", "?")
+        pool_value = f"{idle} 空闲 / {busy} 忙碌"
+        worker_line = (
+            f"总数 {total} · 健康 {healthy} · 空闲 {idle} · 忙碌 {busy}"
         )
     except Exception:  # noqa: BLE001
-        lines.append("**Worker 池**：manager 状态暂不可用")
-    return "\n\n".join(lines)
+        pass
+
+    def card(cls: str, value: Any, label: str) -> str:
+        return (
+            f'<div class="stat-card {cls}">'
+            f'<div class="stat-value">{value}</div>'
+            f'<div class="stat-label">{label}</div>'
+            f"</div>"
+        )
+
+    cards = "".join(
+        [
+            card("queued", status_counts["queued"], "排队中"),
+            card("running", status_counts["running"], "运行中"),
+            card("done", status_counts["done"], "已完成"),
+            card("failed", status_counts["failed"], "失败"),
+            (
+                '<div class="stat-card pool">'
+                f'<div class="stat-value">{pool_value}</div>'
+                f'<div class="pool-line">{worker_line}</div>'
+                "</div>"
+            ),
+        ]
+    )
+    note = (
+        f"并发上限 {_max_concurrent()} · 序列长度在完成后显示（例如 "
+        "[327, 315, 254, 51, 889]）"
+    )
+    return (
+        f'<div class="pinal-stats">{cards}</div>'
+        f'<div class="stat-note">{note}</div>'
+    )
 
 
 def _render_results(tasks: List[Dict[str, Any]]) -> str:
@@ -424,6 +646,7 @@ def _render_results(tasks: List[Dict[str, Any]]) -> str:
                         "error": job.get("error"),
                         "rows": job.get("rows"),
                         "elapsed": _elapsed(job),
+                        "lengths": _lengths_text(job),
                     }
                 )
             rendered.append((dict(task), jobs))
@@ -450,6 +673,8 @@ def _render_results(tasks: List[Dict[str, Any]]) -> str:
                 header += f" · {job['worker']}"
             if job.get("elapsed"):
                 header += f" · {job['elapsed']}s"
+            if job.get("lengths"):
+                header += f" · 长度 {job['lengths']}"
             lines.append(header)
 
             if status == "done" and job["rows"]:
@@ -458,6 +683,7 @@ def _render_results(tasks: List[Dict[str, Any]]) -> str:
                     [
                         {
                             "#": idx + 1,
+                            "Length": row["Length"],
                             "Log(p) Per Token": row["Log(p) Per Token"],
                             "Protrek Score": row["Protrek Score"],
                             "Protein Sequence": row["Protein Sequence"],
@@ -494,6 +720,7 @@ def _write_all_results_tsv() -> Optional[str]:
                             "Task": task["name"],
                             "Repeat": job["repeat_index"],
                             "Index": idx + 1,
+                            "Length": row["Length"],
                             "Log(p) Per Token": row["Log(p) Per Token"],
                             "Protrek Score": row["Protrek Score"],
                             "Protein Sequence": row["Protein Sequence"],
@@ -507,7 +734,7 @@ def _write_all_results_tsv() -> Optional[str]:
 
 def refresh_all(selected_label: Optional[str] = None):
     queue_rows, status_counts, task_choices, tasks = _snapshot()
-    stats_md = _stats_markdown(status_counts)
+    stats_md = _stats_html(status_counts)
     results_md = _render_results(tasks)
 
     with _LOCK:
@@ -533,14 +760,29 @@ def refresh_all(selected_label: Optional[str] = None):
 
 
 def build_pinal_ui() -> None:
+    gr.HTML(
+        """
+        <div id="app-header">
+            <div class="eyebrow">Denovo-Pinal · 8-card SDAA inference</div>
+            <h1>自然语言驱动的蛋白质从头设计</h1>
+            <p>输入功能描述，一次提交多个任务或多轮设计；前端自动排队并调度到
+            8 个推理 worker，实时展示队列状态、耗时与生成序列的具体长度。</p>
+            <div class="chips">
+                <span class="chip">T2struct-15.5B + SaProt-T</span>
+                <span class="chip">并发 8 worker</span>
+                <span class="chip">最长 1024 aa</span>
+            </div>
+        </div>
+        """
+    )
+
     if config.CONTACT_EMAILS:
         gr.Markdown(
-            f"### <span style='color: red;'>If you have any questions, feel free to contact {config.CONTACT_EMAILS}.</span>"
+            "<div style='text-align:right;font-size:13px;'>"
+            f"<span style='color:#b23b3b;'>如有问题请联系 {config.CONTACT_EMAILS}</span>"
+            " ｜ <a href='https://github.com/westlake-repl/Denovo-Pinal/wiki/FAQs' "
+            "target='_blank'>FAQs</a></div>"
         )
-    gr.Markdown("# Programmable protein design from natural language")
-    gr.Markdown(
-        "# >>> Read [FAQs](https://github.com/westlake-repl/Denovo-Pinal/wiki/FAQs)"
-    )
 
     notes = [
         "*Note 1: The online server uses 15.5B T2struct and 760M SaProt-T to design proteins. "
@@ -555,15 +797,9 @@ def build_pinal_ui() -> None:
         )
     gr.Markdown("\n> \n".join(f"> {note}" for note in notes))
 
-    gr.Markdown(
-        "> **任务队列说明**：填写任务名、描述和重复次数后点击「提交任务到队列」。"
-        "可以连续提交多个任务或同一任务的多次设计，前端按并发上限自动排队；"
-        "任务表和结果区会按任务队列名称展示进度与结果。"
-        "「清除选中任务」用于清除单条任务，「清除全部」清空面板（运行中的底层请求仍会跑完）。"
-    )
-
     with gr.Row(equal_height=False):
-        with gr.Column(scale=1):
+        with gr.Column(scale=5, min_width=340):
+            gr.Markdown("### 📝 提交设计任务")
             task_name = gr.Textbox(
                 label="任务名称（队列中显示）",
                 placeholder="留空自动生成，例如 task-1",
@@ -593,10 +829,23 @@ def build_pinal_ui() -> None:
                 samples=SAMPLES, components=[input_box], label="Input examples"
             )
             examples.click(fn=load_example, inputs=[examples], outputs=input_box)
-            submit_btn = gr.Button(value="🚀 提交任务到队列", variant="primary")
+            submit_btn = gr.Button(
+                value="🚀 提交任务到队列", variant="primary", elem_id="submit-btn"
+            )
+            gr.Markdown(
+                "> 可连续提交多个任务，或把同一描述重复多次；"
+                "超过并发上限的任务会自动排队，「清除选中任务」删除单条，"
+                "「清除全部」清空面板（运行中的底层请求仍会跑完）。"
+            )
 
-        with gr.Column(scale=2):
-            stats_md = gr.Markdown("**前端队列**：等待提交任务。")
+        with gr.Column(scale=7, min_width=460):
+            gr.Markdown("### 📊 任务队列与 Worker 状态")
+            stats_md = gr.HTML(
+                _stats_html(
+                    {"queued": 0, "running": 0, "done": 0, "failed": 0}
+                ),
+                elem_id="stats-html",
+            )
             queue_table = gr.Dataframe(
                 headers=QUEUE_HEADERS,
                 datatype=QUEUE_DATATYPE,
@@ -604,6 +853,7 @@ def build_pinal_ui() -> None:
                 interactive=False,
                 wrap=True,
                 label="任务队列（排队 / 运行 / 完成）",
+                elem_id="queue-table",
             )
             with gr.Row():
                 clear_dd = gr.Dropdown(
@@ -613,15 +863,17 @@ def build_pinal_ui() -> None:
                     scale=3,
                 )
                 clear_one_btn = gr.Button(
-                    value="🧹 清除选中任务", scale=1
+                    value="🧹 清除选中任务", scale=1, elem_id="clear-one-btn"
                 )
-                clear_all_btn = gr.Button(value="🗑️ 清除全部", scale=1)
+                clear_all_btn = gr.Button(
+                    value="🗑️ 清除全部", scale=1, elem_id="clear-all-btn"
+                )
             download_btn = gr.DownloadButton(
                 label="⬇️ 下载全部结果 (TSV)", visible=False
             )
 
-    gr.Markdown("## 设计结果（按任务队列名称分组）")
-    results = gr.Markdown(label="results")
+    gr.Markdown("### 🧬 设计结果（按任务队列名称分组）")
+    results = gr.Markdown(label="results", elem_id="results-md")
 
     timer = gr.Timer(2.0)
     timer.tick(
@@ -696,7 +948,15 @@ def build_pinal_ui() -> None:
 
 
 def create_demo() -> gr.Blocks:
-    with gr.Blocks(title="Pinal (从头设计蛋白质)") as demo:
+    theme = gr.themes.Soft(
+        primary_hue="teal",
+        secondary_hue="cyan",
+        neutral_hue="slate",
+        radius_size=gr.themes.sizes.radius_lg,
+    )
+    with gr.Blocks(
+        title="Pinal (从头设计蛋白质)", theme=theme, css=CUSTOM_CSS
+    ) as demo:
         build_pinal_ui()
     return demo
 
