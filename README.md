@@ -135,6 +135,15 @@ For textual alignment, we recommend using [ProTrek](https://github.com/westlake-
 For foldability, we recommend using pLDDT and PAE, output by [AlphaFold series](https://golgi.sandbox.google.com/) or [ESMFold](https://github.com/facebookresearch/esm).
 
 
+### SDAA / T100 inference
+
+For the TECO SDAA (LoongArch64 / T100) inference setup see
+[sdaa/SDAA_INFERENCE.md](sdaa/SDAA_INFERENCE.md); the adaptation and
+optimization record (multi-device pipeline, t2s_ext patches, fast
+attention/KV, decode graph, validation results) is in
+[sdaa/SDAA_ADAPTATION.md](sdaa/SDAA_ADAPTATION.md).
+CUDA remains the default when available; SDAA-specific paths are runtime-guarded.
+
 ### Other resources
 
 - [ProTrek](https://www.biorxiv.org/content/10.1101/2024.05.30.596740v2) and its [online server](http://search-protrek.com/)

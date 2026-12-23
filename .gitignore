@@ -18,3 +18,10 @@ app/.env.*
 app/backend/servers/**/cache/
 app/backend/servers/**/server_list/
 app/logs/
+
+# SDAA development scratch / archived experiments
+_j36_crosskv/
+_backup_*/
+*.bak
+*.bak_*
+sdaa/validation/results/

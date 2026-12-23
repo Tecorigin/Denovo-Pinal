@@ -6,6 +6,7 @@ import sys
 from typing import Optional
 
 from app import config
+from utils.device_utils import empty_cache, get_device
 
 logger = logging.getLogger("rich")
 
@@ -104,9 +105,8 @@ class ProTrekEvaluator:
 
         import torch
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        if device == "cuda":
-            torch.cuda.empty_cache()
+        device = get_device()
+        empty_cache(device.split(":", 1)[0])
         self.model.to(device)
 
         seq_list = [seq] if not isinstance(seq, list) else seq

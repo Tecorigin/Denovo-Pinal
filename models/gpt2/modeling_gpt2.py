@@ -24,8 +24,27 @@ from typing import Optional, Tuple, Union
 import torch
 import torch.utils.checkpoint
 from torch import nn
-from torch.cuda.amp import autocast
 from torch.nn import BCEWithLogitsLoss, CrossEntropyLoss, MSELoss
+
+from utils.device_utils import (
+    autocast,
+    device_count as _accel_device_count,
+    empty_cache as _accel_empty_cache,
+    get_device_type as _accel_device_type,
+    set_device as _accel_set_device,
+    synchronize as _accel_synchronize,
+)
+
+try:  # repo-local cross-attention fast path (optional, see utils/fast_cross_attn.py)
+    from utils.fast_cross_attn import activate as _fast_cross_activate
+except Exception:  # pragma: no cover
+    _fast_cross_activate = None
+
+try:  # async device-to-device transfer via TCCL (SDAA) with .to() fallback
+    from utils.tccl_p2p import copy_tensor as _p2p_copy
+except Exception:  # pragma: no cover
+    def _p2p_copy(tensor, device, out=None):
+        return tensor if tensor.device == torch.device(device) else tensor.to(device)
 
 from transformers.activations import ACT2FN
 from transformers.modeling_outputs import (
@@ -682,20 +701,22 @@ class GPT2Model(GPT2PreTrainedModel):
             " ...}",
             FutureWarning,
         )
+        accel_type = _accel_device_type()
+        accel_prefix = f"{accel_type}:" if accel_type != "cpu" else "cuda:"
         self.device_map = (
-            get_device_map(len(self.h), range(torch.cuda.device_count())) if device_map is None else device_map
+            get_device_map(len(self.h), range(_accel_device_count())) if device_map is None else device_map
         )
         assert_device_map(self.device_map, len(self.h))
         self.model_parallel = True
-        self.first_device = "cpu" if "cpu" in self.device_map.keys() else "cuda:" + str(min(self.device_map.keys()))
-        self.last_device = "cuda:" + str(max(self.device_map.keys()))
+        self.first_device = "cpu" if "cpu" in self.device_map.keys() else accel_prefix + str(min(self.device_map.keys()))
+        self.last_device = accel_prefix + str(max(self.device_map.keys()))
         self.wte = self.wte.to(self.first_device)
         self.wpe = self.wpe.to(self.first_device)
         # Load onto devices
         for k, v in self.device_map.items():
             for block in v:
-                cuda_device = "cuda:" + str(k)
-                self.h[block] = self.h[block].to(cuda_device)
+                block_device = accel_prefix + str(k)
+                self.h[block] = self.h[block].to(block_device)
         # ln_f to last
         self.ln_f = self.ln_f.to(self.last_device)
 
@@ -714,7 +735,7 @@ class GPT2Model(GPT2PreTrainedModel):
         for index in range(len(self.h)):
             self.h[index] = self.h[index].to("cpu")
         self.ln_f = self.ln_f.to("cpu")
-        torch.cuda.empty_cache()
+        _accel_empty_cache()
 
     def get_input_embeddings(self):
         return self.wte
@@ -773,6 +794,18 @@ class GPT2Model(GPT2PreTrainedModel):
 
         device = input_ids.device if input_ids is not None else inputs_embeds.device
 
+        if self.model_parallel:
+            first_dev = torch.device(self.first_device)
+            if input_ids is not None and input_ids.device != first_dev:
+                input_ids = _p2p_copy(input_ids, first_dev)
+            if inputs_embeds is not None and inputs_embeds.device != first_dev:
+                inputs_embeds = _p2p_copy(inputs_embeds, first_dev)
+            if token_type_ids is not None and token_type_ids.device != first_dev:
+                token_type_ids = _p2p_copy(token_type_ids, first_dev)
+            if position_ids is not None and position_ids.device != first_dev:
+                position_ids = _p2p_copy(position_ids, first_dev)
+            device = first_dev
+
         if token_type_ids is not None:
             token_type_ids = token_type_ids.view(-1, input_shape[-1])
 
@@ -805,6 +838,10 @@ class GPT2Model(GPT2PreTrainedModel):
             attention_mask = attention_mask.to(dtype=self.dtype)  # fp16 compatibility
             attention_mask = (1.0 - attention_mask) * torch.finfo(self.dtype).min
 
+        fast_cross = False
+        if self.config.add_cross_attention and encoder_hidden_states is not None:
+            if _fast_cross_activate is not None:
+                fast_cross = _fast_cross_activate(self, encoder_hidden_states, encoder_attention_mask)
         # If a 2D or 3D attention mask is provided for the cross-attention
         # we need to make broadcastable to [batch_size, num_heads, seq_length, seq_length]
         if self.config.add_cross_attention and encoder_hidden_states is not None:
@@ -848,15 +885,19 @@ class GPT2Model(GPT2PreTrainedModel):
         for i, (block, layer_past) in enumerate(zip(self.h, past_key_values)):
             # Model parallel
             if self.model_parallel:
-                torch.cuda.set_device(hidden_states.device)
+                _accel_set_device(hidden_states.device)
                 # Ensure layer_past is on same device as hidden_states (might not be correct)
                 if layer_past is not None:
-                    layer_past = tuple(past_state.to(hidden_states.device) for past_state in layer_past)
+                    layer_past = tuple(_p2p_copy(past_state, hidden_states.device) for past_state in layer_past)
                 # Ensure that attention_mask is always on the same device as hidden_states
-                if attention_mask is not None:
-                    attention_mask = attention_mask.to(hidden_states.device)
-                if isinstance(head_mask, torch.Tensor):
-                    head_mask = head_mask.to(hidden_states.device)
+                if attention_mask is not None and attention_mask.device != hidden_states.device:
+                    attention_mask = _p2p_copy(attention_mask, hidden_states.device)
+                if not fast_cross and encoder_hidden_states is not None and encoder_hidden_states.device != hidden_states.device:
+                    encoder_hidden_states = _p2p_copy(encoder_hidden_states, hidden_states.device)
+                if not fast_cross and encoder_attention_mask is not None and encoder_attention_mask.device != hidden_states.device:
+                    encoder_attention_mask = _p2p_copy(encoder_attention_mask, hidden_states.device)
+                if isinstance(head_mask, torch.Tensor) and head_mask.device != hidden_states.device:
+                    head_mask = _p2p_copy(head_mask, hidden_states.device)
             if output_hidden_states:
                 all_hidden_states = all_hidden_states + (hidden_states,)
 
@@ -895,9 +936,14 @@ class GPT2Model(GPT2PreTrainedModel):
 
             # Model Parallel: If it's the last layer for that device, put things on the next device
             if self.model_parallel:
-                for k, v in self.device_map.items():
-                    if i == v[-1] and "cuda:" + str(k) != self.last_device:
-                        hidden_states = hidden_states.to("cuda:" + str(k + 1))
+                accel_type = _accel_device_type()
+                accel_prefix = f"{accel_type}:"
+                sorted_keys = sorted(self.device_map.keys())
+                for idx_pos, k in enumerate(sorted_keys):
+                    v = self.device_map[k]
+                    if i == v[-1] and idx_pos + 1 < len(sorted_keys):
+                        next_k = sorted_keys[idx_pos + 1]
+                        hidden_states = _p2p_copy(hidden_states, accel_prefix + str(next_k))
 
         hidden_states = self.ln_f(hidden_states)
 
@@ -954,7 +1000,7 @@ class GPT2LMHeadModel(GPT2PreTrainedModel):
             FutureWarning,
         )
         self.device_map = (
-            get_device_map(len(self.transformer.h), range(torch.cuda.device_count()))
+            get_device_map(len(self.transformer.h), range(_accel_device_count()))
             if device_map is None
             else device_map
         )
@@ -973,7 +1019,7 @@ class GPT2LMHeadModel(GPT2PreTrainedModel):
         self.transformer = self.transformer.to("cpu")
         self.lm_head = self.lm_head.to("cpu")
         self.model_parallel = False
-        torch.cuda.empty_cache()
+        _accel_empty_cache()
 
     def get_output_embeddings(self):
         return self.lm_head
@@ -1083,8 +1129,9 @@ class GPT2LMHeadModel(GPT2PreTrainedModel):
 
         # Set device for model parallelism
         if self.model_parallel:
-            torch.cuda.set_device(self.transformer.first_device)
-            hidden_states = hidden_states.to(self.lm_head.weight.device)
+            _accel_set_device(self.transformer.first_device)
+            hidden_states = _p2p_copy(hidden_states, self.lm_head.weight.device)
+            _accel_set_device(self.lm_head.weight.device)
 
         lm_logits = self.lm_head(hidden_states)
         ###
@@ -1309,7 +1356,36 @@ class GPT2LMHeadModel(GPT2PreTrainedModel):
         this_peer_finished = False
         unfinished_sequences = torch.ones(batch_size, dtype=torch.long, device=input_ids.device)
         model_kwargs["cache_position"] = torch.arange(cur_len, device=input_ids.device)
-        log_p = torch.zeros((batch_size, stopping_criteria.max_length), device=input_ids.device) 
+        log_p = torch.zeros((batch_size, stopping_criteria.max_length), device=input_ids.device)
+        try:
+            from utils.fast_decode_graph import maybe_graph_sample as _maybe_graph_sample
+            _graph_out = _maybe_graph_sample(
+                self,
+                input_ids,
+                logits_processor=logits_processor,
+                logits_warper=logits_warper,
+                stopping_criteria=stopping_criteria,
+                pad_token_id=pad_token_id,
+                eos_token_id=eos_token_id,
+                output_attentions=output_attentions,
+                output_hidden_states=output_hidden_states,
+                output_scores=output_scores,
+                output_logits=output_logits,
+                return_dict_in_generate=return_dict_in_generate,
+                synced_gpus=synced_gpus,
+                streamer=streamer,
+                output_cls=GenerateDecoderOnlyOutputPinal,
+                **model_kwargs,
+            )
+            if _graph_out is not None:
+                return _graph_out
+        except Exception as _graph_exc:
+            import logging as _graph_logging
+            import traceback as _graph_tb
+            _graph_logging.getLogger(__name__).warning(
+                "Graph decode unavailable, using eager: %s\n%s",
+                _graph_exc, _graph_tb.format_exc(),
+            )
         while self._has_unfinished_sequences(this_peer_finished, synced_gpus, device=input_ids.device):
             # prepare model inputs
             model_inputs = self.prepare_inputs_for_generation(input_ids, **model_kwargs)

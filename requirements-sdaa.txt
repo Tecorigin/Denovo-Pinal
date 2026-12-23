@@ -1,0 +1,20 @@
+# Install in a TECO PyTorch environment; preserve its matching torch/torch_sdaa.
+# Do not install requirements.txt here: it pins the CUDA-oriented torch==2.2.1.
+# torch / torch_sdaa come from the TECO image; t2s_ext + tecoblas come from
+# packages/sdaa/ (see sdaa/SDAA_INFERENCE.md).
+# Web services (gradio/fastapi/uvicorn/pandas/pytz/lmdb) are listed separately
+# in app/requirements.txt.
+omegaconf==2.3.0
+rich==13.9.4
+transformers==4.39.0
+tokenizers==0.15.2
+huggingface-hub==0.36.2
+accelerate==0.28.0
+biopython==1.83
+filelock==3.16.1
+numpy==1.26.4
+scipy==1.17.0
+tqdm==4.66.2
+safetensors>=0.4.1
+sentencepiece>=0.1.99
+protobuf>=3.20.0
