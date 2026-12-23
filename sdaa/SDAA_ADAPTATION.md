@@ -1,6 +1,6 @@
 # Denovo-Pinal SDAA 适配与优化记录
 
-本文件记录 `adapt/sdaa` 分支在桐原 T100（LoongArch64，TECO SDAA）上运行
+本文件记录 `adapt/sdaa` 分支在 T100（LoongArch64，TECO SDAA）上运行
 T2struct-15.5B + SaProt-T/O 推理的适配改动、性能优化、验证结果和已知限制。
 部署/安装步骤见同目录的 [SDAA_INFERENCE.md](SDAA_INFERENCE.md)。
 
