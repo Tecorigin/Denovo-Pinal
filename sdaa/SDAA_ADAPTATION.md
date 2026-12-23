@@ -20,6 +20,9 @@ T2struct-15.5B + SaProt-T/O 推理的适配改动、性能优化、验证结果�
   graph decode 与 eager 同前缀 64 步 top-1 一致率 **99.06%–100%**。
 - CUDA 兼容：`get_device()` 自动探测 CUDA/SDAA/CPU；所有 SDAA 专属路径
   （`t2s_ext`、`SDAAGraph`、TCCL、pipeline device map）均有运行时判断与回落。
+- 多卡服务化：单机 8 个 Pinal GPU worker（每 worker 4 个逻辑设备 = 1 张卡）
+  注册到统一 manager，Gradio 前端支持命名任务队列、并发调度、按任务分组结果与
+  序列长度展示，详见 §11。
 
 ## 1. 环境与版本
 
@@ -55,6 +58,10 @@ T2struct-15.5B + SaProt-T/O 推理的适配改动、性能优化、验证结果�
 | `sdaa/SDAA_INFERENCE.md` | SDAA 推理部署说明（baseline） |
 | `sdaa/SDAA_ADAPTATION.md` | 本文档：适配与优化记录 |
 | `sdaa/validation/*.py` | 端到端性能与精度复现脚本 |
+| `app/common/worker_pool.py` | Manager 侧 worker 注册表：按 `service` 筛选、原子预留、心跳/TTL 健康检查与等待超时 |
+| `app/common/worker_runtime.py` | Worker 运行时状态（idle/busy）、心跳注册与 `/health` 快照 |
+| `app/scripts/launch_pinal_workers.sh` | 单机启动 manager + N 个 Pinal worker（默认 8 个，每个占 4 个逻辑设备） |
+| `app/scripts/stop_pinal_workers.sh` | 按 pid 文件停止上述 worker 池 |
 
 ### 2.2 修改文件
 
@@ -63,6 +70,12 @@ T2struct-15.5B + SaProt-T/O 推理的适配改动、性能优化、验证结果�
 | `models/gpt2/modeling_gpt2.py` | 用 `device_utils` 替换写死的 `torch.cuda.*`；设备前缀按后端生成；层间/阶段边界迁移走 `_p2p_copy`（TCCL，带兜底）；接入 cross-attn fast path；接入 graph decode 采样入口并异常回退 eager；移除对 `torch.cuda.amp.autocast` 的直接依赖 |
 | `utils/design_utils.py` | safetensors/legacy `.bin` 分片加载与 meta 初始化；`T2struct` 多设备 pipeline 计划；SDAA 上 `t2s_ext` 各种 patch 与 warmup 校准/恢复；fast cross/self 安装；T5 encoder LRU 缓存；SaProt 输入按 64 对齐动态裁剪/padding；SaProt/TCCL/pipeline 环境开关 |
 | `app/common/evaluate_utils.py` | ProTrek 评估使用 `get_device()` / `empty_cache()`，不再写死 CUDA |
+| `app/backend/server_manager.py` | 统一调度 `/design` 与 `/SequenceDesign`：按服务路由、空闲 worker 预留、排队等待、请求超时与错误透传 |
+| `app/backend/workers/pinal_worker.py`、`saprot_worker.py` | 启动后加载模型并向 manager 注册；周期心跳、`/health` 健康接口、单 worker 同时只接一个任务 |
+| `app/frontends/pinal_app.py` | 任务队列看板、重复提交、并发调度、按任务名分组结果、序列长度列、单条/全部清除、TSV 下载与页面样式重做 |
+| `app/frontends/saprot_app.py` | 适配 manager 调度、worker 注册参数与健康检查 |
+| `app/config.py`、`app/.env.example` | 新增 manager / worker 池 / 前端并发与超时配置 |
+| `app/README.md` | 补充 worker 池、启动脚本与前端任务队列说明 |
 | `README.md` | 增加 SDAA 文档入口 |
 | `.gitignore` | 忽略本地实验/归档目录（`_j36_crosskv/` 等）与 `*.bak*` |
 
@@ -261,6 +274,25 @@ SDAA 上为 64 的倍数。**必须保持 right padding**；`protein_width` 与�
 
 （`T2S_AUDIT` 由 `t2s_ext` wheel 读取，不在仓库源码内。）
 
+Web 服务 / 前端相关（详见 §11）：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `PINAL_FRONTEND_HOST` / `PINAL_FRONTEND_PORT` | `127.0.0.1` / `7860` | Pinal Gradio 前端监听地址与端口 |
+| `MANAGER_HOST` / `MANAGER_PORT` | `0.0.0.0` / `7861` | 统一 FastAPI manager 监听地址与端口 |
+| `PINAL_MANAGER_URL` / `SAPROT_MANAGER_URL` | `http://127.0.0.1:7861` | 前端/worker 访问 manager 的地址 |
+| `PINAL_WORKER_START_PORT` | `7862` | 多 worker 池的起始端口（依次 7862…） |
+| `PINAL_WORKER_COUNT` / `PINAL_WORKER_START_DEVICE` | `8` / `0` | 启动脚本的 worker 数量与起始逻辑设备 |
+| `PINAL_WORKER_DEVICE_ENV` | `SDAA_VISIBLE_DEVICES` | 启动脚本传给每个 worker 的设备列表环境变量名 |
+| `PINAL_WORKER_ADVERTISE_HOST` | 自动取本机 IP | worker 注册到 manager 时广播的地址 |
+| `PINAL_WORKER_HEARTBEAT_INTERVAL` / `PINAL_WORKER_HEALTH_INTERVAL` | `5.0` / `2.0` | 心跳与健康探测间隔（秒） |
+| `PINAL_WORKER_TTL` | `15.0` | worker 心跳过期回收时间（秒） |
+| `PINAL_WORKER_WAIT_TIMEOUT` / `PINAL_WORKER_REQUEST_TIMEOUT` | `600` / `1800` | 等待空闲 worker / 单次推理请求超时（秒） |
+| `PINAL_FRONTEND_CONCURRENCY` | `32` | Gradio 事件并发上限（原写死为 6） |
+| `PINAL_FRONTEND_DISPATCH_CONCURRENCY` | `8` | 前端同时派发到 manager 的请求数，建议等于 worker 数 |
+| `PINAL_FRONTEND_REQUEST_TIMEOUT` | `1800` | 前端请求 manager 的超时（秒） |
+
+
 ## 7. 复现与验证
 
 基础运行（容器内，仓库根目录）：
@@ -338,8 +370,10 @@ python sdaa/validation/graph_acc.py --cases-json /tmp/perf_opt.json --out /tmp/g
 
 ## 10. 已知限制与备注
 
-- 所有结果基于单机单卡 4 逻辑设备、单 prompt `B=5` 采样；多请求并发、8 卡调度、
-  服务层合批不在本次范围内。
+- 推理基准基于单机单卡 4 逻辑设备、单 prompt `B=5` 采样（前端「每次数量」只改变
+  串行轮数 `ceil(num/5)`，单轮永远是 `B=5`；如改成其它批大小，graph decode 在非
+  `1,5` 桶会自动回退 eager）。多请求并发已由单机 8 worker 池支持（每卡 1 个 Pinal
+  worker），但单 worker 内仍串行处理单个请求，未做服务层合批。
 - Graph decode 默认 B 桶 `1,5`、encoder L 桶 `64,128`，超出时走懒捕获或回退 eager；
   KV 容量上限 1024，捕获增长时首次请求会有约 0.7s 级初始化开销。
 - `T2S_AUDIT=1` 的采样审计区间内，越界输入最多可能造成 `T2S_AUDIT_PERIOD-1`
@@ -348,3 +382,58 @@ python sdaa/validation/graph_acc.py --cases-json /tmp/perf_opt.json --out /tmp/g
 - `packages/sdaa/` 含两个二进制包（约 16MB），是 LoongArch/T100 环境的必要依赖。
 - 本地实验产物（`_j36_crosskv/`、`_backup_*`、旧 `.bak`）已归档到忽略目录，
   不进入版本管理；需要时从 `_j36_crosskv/_archive/` 找回。
+
+## 11. Web 前端与多 worker 并发改造
+
+在推理优化之外，本轮把单 worker 的演示页面改成了可并发压测的服务化入口，
+提交记录：`cca8688`（worker 池 + 8 卡启动）、`c406467`（任务队列看板）、
+`9f403ea`（序列长度列与页面美化）。
+
+### 11.1 架构
+
+```text
+Gradio 前端 (7860, Pinal / 7720, SaProt)
+        | HTTP
+FastAPI manager (7861, 统一 /design 与 /SequenceDesign)
+        | 按 service 筛选空闲 worker、原子预留、排队/超时
+8 × Pinal worker (7862..7869)
+  每 worker: SDAA_VISIBLE_DEVICES=4*i,4*i+1,4*i+2,4*i+3 (4 逻辑设备 = 1 张卡)
+```
+
+- 每个 Pinal worker 加载一份完整模型（T2struct-15.5B + SaProt-T），独立进程、
+  独立端口；启动后向 manager 注册，周期心跳并暴露 `/health`。manager 通过
+  `/workers` 返回 worker 状态（`idle/busy`、`healthy`、`served/failed` 等）。
+- 请求到达 `/design` 或 `/SequenceDesign` 时，manager 按 `service` 筛选空闲
+  worker 并原子预留；无空闲 worker 时排队等待直至空闲或超时，worker 异常/心跳
+  过期会被回收。单 worker 同时只处理一个任务。
+- 启动：`bash app/scripts/launch_pinal_workers.sh`（启动 manager + 8 worker，
+  等待全部 healthy 后返回），停止：`bash app/scripts/stop_pinal_workers.sh`；
+  页面：`bash app/scripts/launch_pinal_frontend.sh`（默认 0.0.0.0:7860）。
+- Pinal 与 SaProt 前端共用同一个 manager（7861）；SaProt 独立前端仍在
+  `app/frontends/saprot_app.py`（7720），本次未启动。
+
+### 11.2 前端任务队列看板
+
+- 每次提交是一个带名称的任务，可填「重复次数」将同一描述拆成多个并发队列项；
+  同一任务名为同一描述批次，结果按任务队列名称分组展示。
+- 状态机：`排队中` / `运行中` / `已完成` / `失败`，表格显示排队位置、worker id、
+  耗时、序列条数与**每条采样的实际序列长度**（如 `[327, 315, 254, 51, 889]`）。
+- 调度：Gradio 事件并发上限 `PINAL_FRONTEND_CONCURRENCY=32`（原写死 6）；
+  manager 派发并发 `PINAL_FRONTEND_DISPATCH_CONCURRENCY=8`（= worker 数）。
+  多标签页可同时提交，任务超过 worker 数会自动排队。
+- 清除：`清除选中任务` 删除单条任务（未开始的队列项直接取消；运行中的仅从面板
+  隐藏，底层请求仍会跑完并进入 manager 缓存）；`清除全部` 清空面板。支持下载
+  全部结果为 TSV。页面每 2s 自动刷新队列与结果。
+- 页面美化与布局重做：左侧提交区（任务名、输入、每次数量、重复次数、示例），
+  右侧任务队列与 Worker 状态卡片，下方按任务分组的结果区。
+
+### 11.3 并发实测与注意点
+
+- 8 个 worker 全部 healthy 后可同时跑 8 个任务（每任务内部仍为 `B=5` 采样）；
+  实测同时提交 6 个任务：多数 37–60s 完成，遇到 800–900 aa 长序列的 task5
+  约 90s，属正常长度差异与各卡独立计算，非共享带宽或报错。
+- 前端「每次数量」只影响 `num_rounds = ceil(num/5)`，不改变内部批大小 `B=5`；
+  因此 §4 的推理优化全部照常生效。若未来把 `batch_size` 改成非 `1/5`，graph
+  decode 自动回退 eager（正确但较慢），可在 `T2S_GRAPH_DECODE_B` 中增加对应桶。
+- SaProt-T/O 独立前端可复用同一 manager，权重在同目录 `SaProt-T` / `SaProt-O`，
+  但开启需占用逻辑设备；当前 8 张卡已全部分配给 Pinal worker，未并行启动。
