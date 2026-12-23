@@ -14,7 +14,7 @@ FRONTEND_LOG="${LOG_DIR}/pinal_frontend.log"
 
 start_manager_if_needed
 
-nohup python app/frontends/pinal_app.py > "${FRONTEND_LOG}" 2>&1 &
+nohup "${PYTHON_BIN:-python}" app/frontends/pinal_app.py > "${FRONTEND_LOG}" 2>&1 &
 frontend_pid=$!
 echo "Started Pinal frontend (PID ${frontend_pid}, log: ${FRONTEND_LOG})."
 

@@ -53,6 +53,13 @@ def get_env_int(name: str, default: int) -> int:
     return int(value)
 
 
+def get_env_float(name: str, default: float) -> float:
+    value = os.environ.get(name)
+    if value is None or value == "":
+        return float(default)
+    return float(value)
+
+
 def resolve_repo_path(path_str: str) -> str:
     """Resolve relative paths against the repository root."""
     if not path_str:
@@ -83,6 +90,29 @@ SAPROT_MANAGER_URL = get_env("SAPROT_MANAGER_URL", f"http://127.0.0.1:{MANAGER_P
 
 PINAL_WORKER_START_PORT = get_env_int("PINAL_WORKER_START_PORT", 7862)
 SAPROT_WORKER_START_PORT = get_env_int("SAPROT_WORKER_START_PORT", 7862)
+
+# ==================== Worker Pool ====================
+# Explicit per-worker port; 0 falls back to scanning from *_WORKER_START_PORT.
+PINAL_WORKER_PORT = get_env_int("PINAL_WORKER_PORT", 0)
+SAPROT_WORKER_PORT = get_env_int("SAPROT_WORKER_PORT", 0)
+PINAL_WORKER_HOST = get_env("PINAL_WORKER_HOST", "0.0.0.0")
+# Public hostname/IP advertised by workers to the manager. Empty -> get_ip().
+PINAL_WORKER_ADVERTISE_HOST = get_env("PINAL_WORKER_ADVERTISE_HOST", "")
+# Manager URL that workers register/heartbeat to. Empty -> service manager URL.
+PINAL_WORKER_MANAGER_URL = get_env("PINAL_WORKER_MANAGER_URL", PINAL_MANAGER_URL).rstrip("/")
+SAPROT_WORKER_MANAGER_URL = get_env("SAPROT_WORKER_MANAGER_URL", SAPROT_MANAGER_URL).rstrip("/")
+PINAL_WORKER_ID = get_env("PINAL_WORKER_ID", "")
+PINAL_WORKER_HEARTBEAT_INTERVAL = get_env_float("PINAL_WORKER_HEARTBEAT_INTERVAL", 5.0)
+PINAL_WORKER_HEALTH_INTERVAL = get_env_float("PINAL_WORKER_HEALTH_INTERVAL", 2.0)
+PINAL_WORKER_HEALTH_TIMEOUT = get_env_float("PINAL_WORKER_HEALTH_TIMEOUT", 1.5)
+PINAL_WORKER_TTL = get_env_float("PINAL_WORKER_TTL", 15.0)
+PINAL_WORKER_WAIT_TIMEOUT = get_env_float("PINAL_WORKER_WAIT_TIMEOUT", 600.0)
+PINAL_WORKER_REQUEST_TIMEOUT = get_env_float("PINAL_WORKER_REQUEST_TIMEOUT", 1800.0)
+PINAL_WORKER_CONNECT_TIMEOUT = get_env_float("PINAL_WORKER_CONNECT_TIMEOUT", 5.0)
+
+# ==================== Frontend Pool Access ====================
+PINAL_FRONTEND_REQUEST_TIMEOUT = get_env_float("PINAL_FRONTEND_REQUEST_TIMEOUT", 1800.0)
+PINAL_FRONTEND_CONCURRENCY = get_env_int("PINAL_FRONTEND_CONCURRENCY", 32)
 
 # ==================== Public UI Defaults ====================
 CONTACT_EMAILS = get_env(

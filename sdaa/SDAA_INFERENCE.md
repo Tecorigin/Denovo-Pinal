@@ -1,7 +1,9 @@
 # SDAA inference baseline
 
 This branch ports inference support from the T100 deployment at
-`/mnt/code/Denovo-Pinal-server`. It retains the existing web/manager protocol.
+`/mnt/code/Denovo-Pinal-server`. The web layer keeps one frontend entry and
+adds an HTTP worker registry (`POST /workers/register`, `GET /workers`) so the
+manager can route requests to one of several idle workers.
 T2struct can use the build-64 t2s_ext and TecoBLAS packages for BF16 small-M projections.
 
 ## Environment
@@ -68,7 +70,32 @@ Split legacy weights are merged without deleting the source parts.
 The existing generation/scripts/design.py uses Accelerate for distributed
 execution. Start with one worker or one Python process for baseline validation;
 eight independent card workers should each have their own visible-device group.
-This branch does not add task queues or change the manager's flag-file discovery.
+
+### Multi-worker HTTP pool
+
+Workers register themselves with the manager and expose `GET /health`; the
+manager health-polls each worker and reserves at most one in-flight request per
+replica. The Gradio frontend still has a single entry (`PINAL_FRONTEND_PORT`,
+default 7860) and always calls one manager (`MANAGER_PORT`, default 7861).
+
+```bash
+# Manager + 8 workers on 8 cards (4 SDAA logical devices per worker)
+bash app/scripts/launch_pinal_workers.sh
+
+# One frontend entry (starts/reuses the manager)
+bash app/scripts/launch_pinal_frontend.sh
+
+# Inspect the pool
+curl -s http://127.0.0.1:7861/workers
+```
+
+Defaults: `PINAL_WORKER_COUNT=8`, `PINAL_DEVICES_PER_WORKER=4`,
+`PINAL_WORKER_START_PORT=7862` (workers use 7862..7869),
+`PINAL_WORKER_ADVERTISE_HOST=127.0.0.1` for same-host workers. For workers in
+another container or host, set `PINAL_WORKER_ADVERTISE_HOST` to the reachable
+worker IP and `PINAL_WORKER_MANAGER_URL` to the manager URL; no frontend or
+manager protocol change is needed. Requests arriving when all workers are busy
+queue in the manager up to `PINAL_WORKER_WAIT_TIMEOUT` seconds (default 600).
 
 ## Validation limits
 

@@ -203,13 +203,23 @@ def request_saprot_design(
     }
     try:
         url = f"{config.SAPROT_MANAGER_URL}/SequenceDesign"
-        response = requests.get(url=url, params=design_params).json()
+        response = requests.get(
+            url=url,
+            params=design_params,
+            timeout=config.PINAL_FRONTEND_REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        response = response.json()
         if "error" in response:
             raise gr.Error(response["error"])
         with open(response["file_path"], "r", encoding="utf-8") as fh:
             records = json.load(fh)
     except gr.Error:
         raise
+    except requests.exceptions.Timeout as exc:
+        raise gr.Error(
+            "The system is taking too long to respond. Please try again later."
+        ) from exc
     except Exception as exc:
         raise gr.Error("The system is busy. Please try again later.") from exc
 

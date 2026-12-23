@@ -102,7 +102,7 @@ start_manager_if_needed() {
         return 0
     fi
 
-    nohup python app/backend/server_manager.py > "${manager_log}" 2>&1 &
+    nohup "${PYTHON_BIN:-python}" app/backend/server_manager.py > "${manager_log}" 2>&1 &
     echo "Started server manager on port ${manager_port} (log: ${manager_log})."
 }
 
