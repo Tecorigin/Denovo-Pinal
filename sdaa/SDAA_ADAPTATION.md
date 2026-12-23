@@ -159,7 +159,8 @@ SDAA 上为 64 的倍数。**必须保持 right padding**；`protein_width` 与�
 ## 4. 优化项与实测
 
 > 采样是随机过程，单次总耗时受生成长度影响；跨配置对比以 **ms/token**、
-> 同 seed 控制变量或 teacher-forcing 为准。
+> 同 seed 控制变量或 teacher-forcing 为准。表中前 8 项为加载/单请求推理优化，
+> 第 9 项为端到端汇总，最后两项为服务层并发优化（提升整机吞吐与可观测性，不改变单请求延迟）。
 
 | 优化项 | 开关 / 文件 | 关键点 | 实测效果 |
 |---|---|---|---|
@@ -172,6 +173,8 @@ SDAA 上为 64 的倍数。**必须保持 right padding**；`protein_width` 与�
 | SaProt 64 对齐 | `utils/design_utils.py` | 动态宽度向上取 64 倍数，right padding | SaProt **7.789s → 0.860s（约 9.1×）** |
 | Decode graph | `utils/fast_decode_graph.py`（`T2S_GRAPH_DECODE=1`，默认开） | 3 个 pipeline stage 各自捕获 `SDAAGraph`；按 `(B 桶, encoder L 桶)` 懒捕获；self KV cap 1024 + 固定 additive mask；cross KV 按 64/128 桶 padding；采样在 Python 中（图外）；cap 按需 128→256→512→1024 增长 | 同 seed 控制变量 **1.8–1.9×**（greedy B=1：163.4→91.6 ms/token）；Actin B=5/624 tok 65.89s ≈ 105.6ms/token（eager 177.9ms/token）；捕获/增长每次约 0.7s |
 | 9 用例端到端 | 全量优化默认开启 | 见 §5.1 | Actin T2struct 49.91s/489 tok ≈ **102ms/token**；E2E 51.08s；9 用例合计 334.6s |
+| 8 worker 池 + manager 调度（服务层） | `app/common/worker_pool.py`、`worker_runtime.py`、`server_manager.py`、`launch_pinal_workers.sh` | 单机 8 个 Pinal worker（每 worker 4 逻辑设备 = 1 张卡）；worker 心跳、`/health`、TTL 回收；manager 按 service 原子预留、无空闲时排队等待 | 8 卡同时服务 8 个任务，整机吞吐约 **8×**（此前单 worker 仅用 1 卡）；6 任务并发实测多数 37–60s 全部完成，串行需 300s+；单请求延迟不变 |
+| 前端任务队列与并发（服务层） | `app/frontends/pinal_app.py`、`app/config.py` | 命名任务、重复次数拆并发队列项、状态机（排队/运行/完成/失败）、排队位置/worker/耗时/实际序列长度、按任务名分组结果、单条/全部清除、TSV 下载；Gradio 事件并发 `PINAL_FRONTEND_CONCURRENCY=32`（原写死 6），派发并发 `PINAL_FRONTEND_DISPATCH_CONCURRENCY=8` | 支持多标签页/多任务并发压测与可视化；长序列任务（如 889aa，约 90s）可定位；2s 自动刷新 |
 
 ### 4.1 被证伪/细节
 
